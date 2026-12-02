@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.worktrees/
+.agentdock/
+test-results/
+playwright-report/
+coverage/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.log
+.local/
