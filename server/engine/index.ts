@@ -7,6 +7,7 @@ import type {
 } from '../../shared/contracts.js'
 import { AppError } from '../../shared/errors.js'
 import type { Store } from '../data/store.js'
+import { claimWorkspace } from './lease.js'
 import { MockProvider, type ProviderFactory } from './provider.js'
 import { RunRecords } from './records.js'
 import { makePlan, makeReport, nextStage, stages, type Stage } from './stages.js'
@@ -28,6 +29,7 @@ export class Engine implements AgentExecutor, TaskScheduler {
   private readonly settling = new Set<Promise<void>>()
   private online = false
   private scheduling = false
+  private lease?: ReturnType<typeof claimWorkspace>
 
   constructor(
     private readonly store: Store,
@@ -38,6 +40,20 @@ export class Engine implements AgentExecutor, TaskScheduler {
 
   start() {
     if (this.online) return
+    this.lease = claimWorkspace(this.store.settings().dataDir)
+    try {
+      this.recover()
+      this.online = true
+      this.schedule()
+    } catch (error) {
+      this.online = false
+      this.lease.close()
+      this.lease = undefined
+      throw error
+    }
+  }
+
+  private recover() {
     this.store.transaction(() => {
       // In-memory leases no longer exist after a process restart. The durable
       // stage and percentage identify the first work item still outstanding.
@@ -60,14 +76,14 @@ export class Engine implements AgentExecutor, TaskScheduler {
       }
       this.store.event('system.status_changed', 'Local orchestration engine is online.')
     })
-    this.online = true
-    this.schedule()
   }
 
   async close() {
     this.online = false
     for (const id of this.jobs.keys()) this.release(id)
     await Promise.allSettled(this.settling)
+    this.lease?.close()
+    this.lease = undefined
   }
 
   getTaskStatus(id: string) {

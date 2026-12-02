@@ -71,6 +71,21 @@ describe('durable orchestration', () => {
     rmSync(directory, { recursive: true, force: true })
   })
 
+  it('prevents a second process from dispatching the same SQLite workspace', async () => {
+    const id = createTask()
+    engine.executeTask(id)
+    const otherStore = new Store(directory)
+    const other = new Engine(otherStore)
+    try {
+      expect(() => other.start()).toThrow('already running this workspace')
+      expect(run(id).status).toBe('Planning')
+    } finally {
+      await other.close()
+      otherStore.close()
+    }
+    await waitFor(id, 'WaitingApproval')
+  })
+
   it('requires human approval and persists the report, staged logs, progress and agent events', async () => {
     const id = createTask()
     engine.executeTask(id)
@@ -224,5 +239,36 @@ describe('durable orchestration', () => {
     expect(checkpoint).not.toHaveBeenCalled()
     await provider.dispose()
     expect(provider.getStatus()).toBe('Disposed')
+  })
+
+  it('recovers a failed run with an enabled custom assignee and redacts execution artifacts', async () => {
+    const assignee = randomUUID()
+    const time = new Date().toISOString()
+    store.db
+      .prepare(
+        `INSERT INTO agents (id,name,role,enabled,created_at,updated_at)
+      VALUES (?,'Build specialist','Developer',0,?,?)`,
+      )
+      .run(assignee, time, time)
+    const secret = 'sk-private-test-fixture'
+    const id = createTask('Prepare integration with api_key=' + secret)
+    store.db.prepare('UPDATE tasks SET assignee_id=? WHERE id=?').run(assignee, id)
+    engine.executeTask(id)
+    await waitFor(id, 'WaitingApproval')
+    engine.approveTask(id)
+    await waitFor(id, 'Failed')
+    const failed = run(id).id
+    store.db.prepare('UPDATE agents SET enabled=1 WHERE id=?').run(assignee)
+    engine.retryTask(id)
+    await waitFor(id, 'WaitingApproval')
+    engine.approveTask(id)
+    await waitFor(id, 'Completed')
+    const latest = run(id)
+    expect(latest.id).not.toBe(failed)
+    expect(store.logs(id, latest.id).some((log) => log.agentId === assignee)).toBe(true)
+    expect(store.task(id).runs[1].status).toBe('Failed')
+    expect(
+      JSON.stringify([latest.report, latest.plan, store.logs(id), store.activity({ taskId: id })]),
+    ).not.toContain(secret)
   })
 })
