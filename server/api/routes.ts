@@ -1,9 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { z } from 'zod'
+import { AppError } from '../../shared/errors.js'
 import type { AgentExecutor } from '../../shared/contracts.js'
 import type { Store } from '../data/store.js'
 import { dashboard } from '../data/dashboard.js'
 import {
   saveProject,
+  localPath,
   deleteProject,
   saveAgent,
   deleteAgent,
@@ -48,6 +54,27 @@ export async function registerRoutes(
         version: '0.1.0',
       }))
       api.get('/dashboard', async () => dashboard(store))
+      api.post('/directories', async (req) => {
+        const input = parse(
+          z.object({ path: z.string().trim().max(4096).optional() }).strict(),
+          req.body,
+        )
+        const path = localPath(input.path || homedir())
+        try {
+          const entries = await readdir(path, { withFileTypes: true })
+          const directories = entries
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => ({ name: entry.name, path: join(path, entry.name) }))
+            .sort((a, b) => a.name.localeCompare(b.name))
+          return { path, parent: dirname(path) === path ? null : dirname(path), directories }
+        } catch {
+          throw new AppError(
+            400,
+            'DIRECTORY_UNAVAILABLE',
+            'Cannot list this directory. Choose another local path.',
+          )
+        }
+      })
       api.get('/projects', async () => store.projects())
       api.get('/projects/:id', async (req) => store.project(idOf(req)))
       api.post('/projects', async (req, reply) =>

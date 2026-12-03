@@ -8,7 +8,7 @@ import type { Store } from './store.js'
 function conflict(code: string, message: string): never {
   throw new AppError(409, code, message)
 }
-function localPath(value: string): string {
+export function localPath(value: string): string {
   if (
     !isAbsolute(value) ||
     value.includes('\0') ||
